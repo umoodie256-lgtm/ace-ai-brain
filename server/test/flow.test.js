@@ -20,15 +20,16 @@ test('turn -> tool call -> lead saved -> tts', async () => {
   const dash = await listen(async (req, res) => {
     const b = await body(req);
     const send = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.url.includes('multimodal-generation') && b.input?.messages) { assert.ok(b.input.messages[0].content[0].audio.startsWith('data:audio/webm;base64,')); return send({ output: { choices: [{ message: { content: [{ text: 'yes please call me' }] } }] } }); }
     if (req.url.includes('multimodal-generation')) return send({ output: { audio: { url: `http://127.0.0.1:${dash.address().port}/a.wav` } } });
     if (req.url === '/a.wav') { res.writeHead(200, { 'Content-Type': 'audio/wav' }); return res.end(Buffer.from('RIFFfake')); }
-    if (b.model === 'qwen3-asr-flash') return send({ choices: [{ message: { content: 'yes please call me' } }] });
     chatCalls += 1;
     if (chatCalls === 1) return send({ choices: [{ message: { content: '', tool_calls: [{ id: 't1', type: 'function', function: { name: 'save_lead', arguments: JSON.stringify({ name: 'Ann', phone: '416 555 0100', interest: 'Home Protection', consent: true }) } }] } }] });
     return send({ choices: [{ message: { content: '**Thanks Ann**, the team will be in touch.' } }] });
   });
 
   process.env.DASHSCOPE_API_KEY = 'k';
+  process.env.TTS_PROVIDER = 'dashscope';
   process.env.DASHSCOPE_BASE = `http://127.0.0.1:${dash.address().port}`;
   process.env.WP_LEAD_URL = `http://127.0.0.1:${wp.address().port}/lead`;
   process.env.WP_LEAD_TOKEN = 'tok';

@@ -6,12 +6,17 @@ const { loadBrain, stripMarkdown, clipForTts, trimHistory, validateLead, makeLim
 
 const env = process.env;
 const PORT = Number(env.PORT || 8787);
-const DASH_BASE = (env.DASHSCOPE_BASE || 'https://dashscope-intl.aliyuncs.com').replace(/\/$/, '');
+// US (Virginia) region. A workspace host such as https://<WorkspaceId>.us-east-1.maas.aliyuncs.com also works.
+const DASH_BASE = (env.DASHSCOPE_BASE || 'https://dashscope-us.aliyuncs.com').replace(/\/$/, '');
 const API_KEY = env.DASHSCOPE_API_KEY || '';
 const CHAT_MODEL = env.CHAT_MODEL || 'qwen-plus';
 const ASR_MODEL = env.ASR_MODEL || 'qwen3-asr-flash';
+// TTS_PROVIDER: dashscope (Qwen TTS, not documented for the US region), deepgram (Aura), or none (browser voice).
+const TTS_PROVIDER = (env.TTS_PROVIDER || 'none').toLowerCase();
 const TTS_MODEL = env.TTS_MODEL || 'qwen3-tts-flash';
 const TTS_VOICE = env.TTS_VOICE || 'Cherry';
+const DEEPGRAM_KEY = env.DEEPGRAM_API_KEY || '';
+const DEEPGRAM_MODEL = env.DEEPGRAM_TTS_MODEL || 'aura-2-thalia-en';
 const ALLOWED = (env.ALLOWED_ORIGINS || 'https://acepromotionsgroup.com,https://www.acepromotionsgroup.com').split(',').map((s) => s.trim()).filter(Boolean);
 const LEAD_URL = env.WP_LEAD_URL || 'https://acepromotionsgroup.com/wp-json/nia/v1/lead';
 const LEAD_TOKEN = env.WP_LEAD_TOKEN || '';
@@ -86,14 +91,36 @@ async function dash(pathname, body) {
   return j;
 }
 
+// The US region has no OpenAI-compatible mode for ASR, so use the native DashScope API.
 async function transcribe(b64, mime) {
-  const j = await dash('/compatible-mode/v1/chat/completions', {
+  const j = await dash('/api/v1/services/aigc/multimodal-generation/generation', {
     model: ASR_MODEL,
-    messages: [{ role: 'user', content: [{ type: 'input_audio', input_audio: { data: `data:${baseMime(mime)};base64,${b64}` } }] }],
-    stream: false,
-    asr_options: { enable_itn: false },
+    input: { messages: [{ role: 'user', content: [{ audio: `data:${baseMime(mime)};base64,${b64}` }] }] },
+    parameters: { asr_options: { enable_itn: false } },
   });
-  return String(j.choices?.[0]?.message?.content || '').trim();
+  const c = j.output?.choices?.[0]?.message?.content;
+  const text = Array.isArray(c) ? c.map((p) => p.text || '').join(' ') : String(c || '');
+  return text.trim();
+}
+
+async function synthesize(text) {
+  if (TTS_PROVIDER === 'dashscope') {
+    const j = await dash('/api/v1/services/aigc/multimodal-generation/generation', { model: TTS_MODEL, input: { text, voice: TTS_VOICE, language_type: 'English' } });
+    const audioUrl = j.output?.audio?.url;
+    if (!audioUrl) throw new Error('No audio returned');
+    const a = await fetch(audioUrl, { signal: AbortSignal.timeout(20000) });
+    if (!a.ok) throw new Error('Audio fetch failed');
+    return { buf: Buffer.from(await a.arrayBuffer()), type: a.headers.get('content-type') || 'audio/wav' };
+  }
+  if (TTS_PROVIDER === 'deepgram') {
+    if (!DEEPGRAM_KEY) throw new Error('Deepgram key missing');
+    const a = await fetch(`https://api.deepgram.com/v1/speak?model=${encodeURIComponent(DEEPGRAM_MODEL)}&encoding=mp3`, {
+      method: 'POST', headers: { Authorization: `Token ${DEEPGRAM_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(20000),
+    });
+    if (!a.ok) throw new Error(`Deepgram ${a.status}`);
+    return { buf: Buffer.from(await a.arrayBuffer()), type: 'audio/mpeg' };
+  }
+  return null;
 }
 
 async function saveLead(raw, session) {
@@ -159,7 +186,7 @@ const server = http.createServer(async (req, res) => {
   const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').toString().split(',')[0].trim();
   try {
     if (req.method === 'OPTIONS') return send(req, res, 204, {});
-    if (req.method === 'GET' && url.pathname === '/health') return send(req, res, 200, { ok: true, brainChars: SYSTEM.length, keySet: !!API_KEY, leadsConfigured: !!LEAD_TOKEN });
+    if (req.method === 'GET' && url.pathname === '/health') return send(req, res, 200, { ok: true, region: DASH_BASE, tts: TTS_PROVIDER, brainChars: SYSTEM.length, keySet: !!API_KEY, leadsConfigured: !!LEAD_TOKEN });
     if (req.headers.origin && !ALLOWED.includes('*') && !ALLOWED.includes(req.headers.origin)) return send(req, res, 403, { error: 'Origin not allowed' });
 
     if (req.method === 'POST' && url.pathname === '/api/start') {
@@ -186,18 +213,13 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/tts') {
       if (!limitTts(ip)) return send(req, res, 429, { error: 'Too many requests.' });
-      if (!API_KEY) return send(req, res, 503, { error: 'Voice service not configured.' });
       const body = await readJson(req);
       const text = clipForTts(body.text);
       if (!text) return send(req, res, 400, { error: 'No text' });
-      const j = await dash('/api/v1/services/aigc/multimodal-generation/generation', { model: TTS_MODEL, input: { text, voice: TTS_VOICE, language_type: 'English' } });
-      const audioUrl = j.output?.audio?.url;
-      if (!audioUrl) throw new Error('No audio returned');
-      const a = await fetch(audioUrl, { signal: AbortSignal.timeout(20000) });
-      if (!a.ok) throw new Error('Audio fetch failed');
-      const buf = Buffer.from(await a.arrayBuffer());
-      res.writeHead(200, { 'Content-Type': a.headers.get('content-type') || 'audio/wav', 'Cache-Control': 'no-store', ...corsHeaders(req) });
-      return res.end(buf);
+      const out = await synthesize(text);
+      if (!out) return send(req, res, 501, { error: 'Server voice not configured; use browser voice.' });
+      res.writeHead(200, { 'Content-Type': out.type, 'Cache-Control': 'no-store', ...corsHeaders(req) });
+      return res.end(out.buf);
     }
 
     return send(req, res, 404, { error: 'Not found' });

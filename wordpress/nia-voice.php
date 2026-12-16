@@ -150,11 +150,14 @@ var btn=$('nia-btn'),panel=$('nia-panel'),log=$('nia-log'),mic=$('nia-mic'),inp=
 var session=null,started=false,busy=false,audio=null,rec=null,stream=null,ctx=null;
 function add(t,c){var d=document.createElement('div');d.className='nia-m '+c;d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
 function api(p,b){return fetch(C.server+p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})})}
-function stopAudio(){if(audio){try{audio.pause()}catch(e){}audio=null}}
+function stopAudio(){if(audio){try{audio.pause()}catch(e){}audio=null}try{if(window.speechSynthesis)speechSynthesis.cancel()}catch(e){}}
+function say(text){
+  try{if(!window.speechSynthesis)return;speechSynthesis.cancel();var u=new SpeechSynthesisUtterance(text);u.lang='en-US';u.rate=1;speechSynthesis.speak(u)}catch(e){}
+}
 function speak(text){
-  stopAudio();
+  stopAudio();try{if(window.speechSynthesis)speechSynthesis.cancel()}catch(e){}
   return api('/api/tts',{text:text}).then(function(r){if(!r.ok)throw 0;return r.blob()}).then(function(b){
-    audio=new Audio(URL.createObjectURL(b));return audio.play()}).catch(function(){});
+    audio=new Audio(URL.createObjectURL(b));return audio.play()}).catch(function(){say(text)});
 }
 function setBusy(v){busy=v;mic.disabled=v;send.disabled=v}
 function turn(payload){

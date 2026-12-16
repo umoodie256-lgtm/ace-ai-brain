@@ -1,0 +1,12 @@
+{
+  "name": "ace-nia-voice-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NIA (Natural Intelligence Assistant) voice server for Ace Promotions Group, on Alibaba Cloud Model Studio",
+  "main": "src/index.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  }
+}
